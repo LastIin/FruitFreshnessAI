@@ -103,7 +103,7 @@ def find_classes(directory: str) -> Tuple[List[str], Dict[str,int]]:
 """
 Creating a custom 'Dataset' to replicate 'ImageFolder'
 Custom data goals:
-1. Sublcass 'Torch.utils.data.Dataset'
+1. Subclass 'Torch.utils.data.Dataset'
 2. Init our sublcass with a target directory (the directory we'd like to get data from)
 as well as a transform if we'd like to transform our data.
 3. Create several attributes:
@@ -222,14 +222,14 @@ class TinyVGG(nn.Module):
                       kernel_size=3, # how big is the square that's going over the image?
                       stride=1, # default
                       padding=1), # options = "valid" (no padding) or "same" (output has same shape as input) or int for specific number 
-            nn.BatchNorm2d(num_features=hidden_units),
+            # nn.BatchNorm2d(num_features=hidden_units), Caused over fitting
             nn.ReLU(),
             nn.Conv2d(in_channels=hidden_units, 
                       out_channels=hidden_units,
                       kernel_size=3,
                       stride=2,
                       padding=1),
-            nn.BatchNorm2d(num_features=hidden_units),
+            # nn.BatchNorm2d(num_features=hidden_units), Caused over fitting
             nn.ReLU(),
             nn.MaxPool2d(kernel_size=2,
                          stride=2) # default stride value is same as kernel_size
@@ -240,7 +240,7 @@ class TinyVGG(nn.Module):
                       kernel_size=3,
                       stride=1, 
                       padding=1),
-            nn.BatchNorm2d(num_features=hidden_units),
+            # nn.BatchNorm2d(num_features=hidden_units), Caused over fitting
             nn.ReLU(),
             nn.Conv2d(in_channels=hidden_units,
                       out_channels=hidden_units,
@@ -252,8 +252,9 @@ class TinyVGG(nn.Module):
                          stride=2) #default stride value is same as kernel_size
         )
         self.classifier = nn.Sequential(
+            nn.AdaptiveAvgPool2d((8,8)),
             nn.Flatten(),
-            nn.Linear(in_features=hidden_units*28*28,
+            nn.Linear(in_features=hidden_units*64,
                       out_features=hidden_units*64),
             nn.ReLU(),
             nn.Dropout(p=0.3),
@@ -482,6 +483,51 @@ def loadModel(MODEL_NAME: str,
     print("Predicted:", loaded_model_preds.argmax(dim=1)[:10].cpu().tolist())
     print("Actual:   ", y_test[:10].tolist())
     return loaded_model
+
+#Visualizes the prediction from the chosen model onto 1 given jpeg
+def pred_and_plot_image(model: torch.nn.Module, 
+                        image_path: str, 
+                        class_names: List[str] = None, 
+                        transform=None,
+                        device: torch.device = device):
+    """Makes a prediction on a target image and plots the image with its prediction."""
+    
+    # 1. Load in image and convert the tensor values to float32
+    target_image = torchvision.io.read_image(str(image_path)).type(torch.float32)
+    
+    # 2. Divide the image pixel values by 255 to get them between [0, 1]
+    target_image = target_image / 255. 
+    
+    # 3. Transform if necessary
+    if transform:
+        target_image = transform(target_image)
+    
+    # 4. Make sure the model is on the target device
+    model.to(device)
+    
+    # 5. Turn on model evaluation mode and inference mode
+    model.eval()
+    with torch.inference_mode():
+        # Add an extra dimension to the image
+        target_image = target_image.unsqueeze(dim=0)
+    
+        # Make a prediction on image with an extra dimension and send it to the target device
+        target_image_pred = model(target_image.to(device))
+        
+    # 6. Convert logits -> prediction probabilities (using torch.softmax() for multi-class classification)
+    target_image_pred_probs = torch.softmax(target_image_pred, dim=1)
+
+    # 7. Convert prediction probabilities -> prediction labels
+    target_image_pred_label = torch.argmax(target_image_pred_probs, dim=1)
+    
+    # 8. Plot the image alongside the prediction and prediction probability
+    plt.imshow(target_image.squeeze().permute(1, 2, 0)) # make sure it's the right size for matplotlib
+    if class_names:
+        title = f"Pred: {class_names[target_image_pred_label.cpu()]} | Prob: {target_image_pred_probs.max().cpu():.3f}"
+    else: 
+        title = f"Pred: {target_image_pred_label} | Prob: {target_image_pred_probs.max().cpu():.3f}"
+    plt.title(title)
+    plt.axis(False);
 # ---------------------------------------------------------------
 # Everything that RUNS goes inside main()
 # ---------------------------------------------------------------
@@ -711,7 +757,7 @@ def main():
     torch.cuda.manual_seed(42)
 
     # Set number of epochs
-    NUM_EPOCHS = 15
+    NUM_EPOCHS = 12
 
     # Recreate an instance of TinyVGG
     model_0 = TinyVGG(input_shape = 3, # number of color channels of our target images
@@ -817,10 +863,156 @@ def main():
     #saveModel("fruit_model_1_ver1.1.pth", model_1)
     plt.show()
 
+
+    """
+    Providing banana's not in dataset
+    """
     # Download custom image
     # Setup custom image path
     custom_image_path = data_path / "Banana_1.jpg"
+
+    # Download the image if it doesn't already exist
+    if not custom_image_path.is_file():
+        with open(custom_image_path, "wb") as f:
+            # When downloading from GitHub, need to use the "raw" file link
+            request = requests.get("https://github.com/LastIin/FruitFreshnessAI/blob/main/Banana_1.jpg?raw=true")
+            print(f"Downloading {custom_image_path}...")
+            f.write(request.content)
+    else:
+        print(f"{custom_image_path} already exists, skipping download.")
+
+    # Read in custom image and conver the tensor values to float32
+    custom_image = torchvision.io.read_image(str(custom_image_path)).type(torch.float32)
+
+    # Divide the image pixel values by 255 to get them between [0,1]
+    custom_image = custom_image / 255
+    # Print out image data
+    print(f"Custom image tensor:\n{custom_image}\n")
+    print(f"Custom image shape: {custom_image.shape}\n")
+    print(f"Custom image dtype: {custom_image.dtype}")
+
+    plt.imshow(custom_image.permute(1,2,0)) # need to permute image dimensions from CHW --> HWC otherwise matplotlib will error
+    plt.title(f"Image shape: {custom_image.shape}")
+    plt.axis(False);
+    plt.show()
+
+    # Create transform pipleine to resize image
+    custom_image_transform = transforms.Compose([
+        transforms.Resize((224, 224))
+    ])
+
+    # Transform target image
+    custom_image_transformed = custom_image_transform(custom_image)
+
+    # Print out original shape and new shape
+    print(f"Original shape: {custom_image.shape}")
+    print(f"New shape: {custom_image_transformed.shape}")
+
+    model_0.eval()
+    with torch.inference_mode():
+        # Add an extra dimension to image
+        custom_image_transformed_with_batch_size = custom_image_transformed.unsqueeze(dim=0)
+        
+        # Print out different shapes
+        print(f"Custom image transformed shape: {custom_image_transformed.shape}")
+        print(f"Unsqueezed custom image shape: {custom_image_transformed_with_batch_size.shape}")
+        
+        # Make a prediction on image with an extra dimension
+        custom_image_pred = model_0(custom_image_transformed.unsqueeze(dim=0).to(device))
     
+    # Print out prediction logits
+    print(f"Prediction logits: {custom_image_pred}")
+
+    # Convert logits -> prediction probabilities (using torch.softmax() for multi-class classification)
+    custom_image_pred_probs = torch.softmax(custom_image_pred, dim=1)
+    print(f"Prediction probabilities: {custom_image_pred_probs}")
+
+    # Convert prediction probabilities -> prediction labels
+    custom_image_pred_label = torch.argmax(custom_image_pred_probs, dim=1)
+    print(f"Prediction label: {custom_image_pred_label}")
+
+    custom_image_pred_class = class_names[custom_image_pred_label.cpu()] # put pred label to CPU, otherwise will error
+    print(f"Banana_1 is: {custom_image_pred_class}")
+
+    pred_and_plot_image(model=model_0,
+                    image_path=custom_image_path,
+                    class_names=class_names,
+                    transform=custom_image_transform,
+                    device=device)
+
+#Banana2
+    custom_image_path = data_path / "Banana_2.jpg"
+
+        # Download the image if it doesn't already exist
+    if not custom_image_path.is_file():
+        with open(custom_image_path, "wb") as f:
+            # When downloading from GitHub, need to use the "raw" file link
+            request = requests.get("https://github.com/LastIin/FruitFreshnessAI/blob/main/Banana_2.jpg?raw=true")
+            print(f"Downloading {custom_image_path}...")
+            f.write(request.content)
+    else:
+        print(f"{custom_image_path} already exists, skipping download.")
+
+    # Read in custom image and conver the tensor values to float32
+    custom_image = torchvision.io.read_image(str(custom_image_path)).type(torch.float32)
+
+    # Divide the image pixel values by 255 to get them between [0,1]
+    custom_image = custom_image / 255
+    # Print out image data
+    print(f"Custom image tensor:\n{custom_image}\n")
+    print(f"Custom image shape: {custom_image.shape}\n")
+    print(f"Custom image dtype: {custom_image.dtype}")
+
+    plt.imshow(custom_image.permute(1,2,0)) # need to permute image dimensions from CHW --> HWC otherwise matplotlib will error
+    plt.title(f"Image shape: {custom_image.shape}")
+    plt.axis(False);
+    plt.show()
+
+    # Create transform pipleine to resize image
+    custom_image_transform = transforms.Compose([
+        transforms.Resize((224, 224))
+    ])
+
+    # Transform target image
+    custom_image_transformed = custom_image_transform(custom_image)
+
+    # Print out original shape and new shape
+    print(f"Original shape: {custom_image.shape}")
+    print(f"New shape: {custom_image_transformed.shape}")
+
+    model_0.eval()
+    with torch.inference_mode():
+        # Add an extra dimension to image
+        custom_image_transformed_with_batch_size = custom_image_transformed.unsqueeze(dim=0)
+            
+        # Print out different shapes
+        print(f"Custom image transformed shape: {custom_image_transformed.shape}")
+        print(f"Unsqueezed custom image shape: {custom_image_transformed_with_batch_size.shape}")
+            
+        # Make a prediction on image with an extra dimension
+        custom_image_pred = model_0(custom_image_transformed.unsqueeze(dim=0).to(device))
+        
+    # Print out prediction logits
+    print(f"Prediction logits: {custom_image_pred}")
+
+    # Convert logits -> prediction probabilities (using torch.softmax() for multi-class classification)
+    custom_image_pred_probs = torch.softmax(custom_image_pred, dim=1)
+    print(f"Prediction probabilities: {custom_image_pred_probs}")
+
+    # Convert prediction probabilities -> prediction labels
+    custom_image_pred_label = torch.argmax(custom_image_pred_probs, dim=1)
+    print(f"Prediction label: {custom_image_pred_label}")
+
+    custom_image_pred_class = class_names[custom_image_pred_label.cpu()] # put pred label to CPU, otherwise will error
+    print(f"Banana_2 is: {custom_image_pred_class}")
+
+    pred_and_plot_image(model=model_0,
+                        image_path=custom_image_path,
+                        class_names=class_names,
+                        transform=custom_image_transform,
+                        device=device)
+    plt.show()
+        
 # Worker processes skip this part, so they only import the definitions above and never re-run main()
 if __name__ == "__main__":
     main()
